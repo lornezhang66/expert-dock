@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -47,4 +49,29 @@ func TestInstallLockWaitsForCurrentInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	secondRelease()
+}
+
+// TestRenameTreeForInstallFallback：无占用场景下 renameTreeForInstall 等价于
+// 普通 rename（跨平台兜底路径；Windows 占用场景的专项用例在 lock_windows_test.go）。
+func TestRenameTreeForInstallFallback(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "old")
+	dst := filepath.Join(root, "new")
+	if err := os.Mkdir(src, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "f.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameTreeForInstall(src, dst); err != nil {
+		t.Fatalf("无占用改名失败：%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "f.txt")); err != nil {
+		t.Fatalf("改名后文件缺失：%v", err)
+	}
+
+	// 源不存在必须报错，且不能静默成功
+	if err := renameTreeForInstall(filepath.Join(root, "missing"), filepath.Join(root, "dst2")); err == nil {
+		t.Fatal("源目录不存在时应报错")
+	}
 }

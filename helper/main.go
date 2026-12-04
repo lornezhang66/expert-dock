@@ -205,7 +205,8 @@ func install(rawURL string) (string, error) {
 			return "", fmt.Errorf("创建备份目录：%w", err)
 		}
 		backup = filepath.Join(backupDir, meta.Name+"-"+time.Now().Format("20060102-150405")+"-"+randomID())
-		if err := renameWithRetry(target, backup); err != nil {
+		// 旧目录树可能被运行中的 MCP server 占用（GMSCP-8075），必须走解锁重试
+		if err := renameTreeForInstall(target, backup); err != nil {
 			return "", fmt.Errorf("备份旧版本：%w", err)
 		}
 	}
@@ -315,7 +316,8 @@ func registerLocalPlugin(workBuddy, sourceDir string, meta metadata) (err error)
 		return err
 	}
 	if exists(cacheTarget) {
-		if err := renameWithRetry(cacheTarget, cacheBackup); err != nil {
+		// 缓存目录是 MCP server 的运行时落点，同样可能被占用（GMSCP-8075）
+		if err := renameTreeForInstall(cacheTarget, cacheBackup); err != nil {
 			return fmt.Errorf("备份旧缓存：%w", err)
 		}
 		backupExists = true
@@ -669,6 +671,48 @@ func renameWithRetry(oldPath, newPath string) error {
 		time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
 	}
 	return err
+}
+
+// installRenameRetryWindow 是 renameTreeForInstall 结束占用者后的重试窗口。
+// 比快速路径的 ~1.5s 宽裕得多：覆盖句柄释放延迟与零星瞬时占用。
+const installRenameRetryWindow = 8 * time.Second
+
+func renameWithRetryWindow(oldPath, newPath string, window time.Duration) error {
+	deadline := time.Now().Add(window)
+	var err error
+	for {
+		err = os.Rename(oldPath, newPath)
+		if err == nil {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// renameTreeForInstall 供安装路径改名旧目录树使用（GMSCP-8075）。
+// 旧专家的 MCP server 等常驻进程持有目录树内句柄（cwd 也算）时，Windows
+// 直接拒绝 rename，~1.5s 的快速重试对常驻进程无效，用户被 "Access is denied"
+// 永久卡死。失败后：扫描子树占用者 → 结束可结束的（系统目录进程除外）→
+// 更长窗口重试；仍失败则点名占用进程，让用户知道该关什么。
+// stage 类"本进程刚创建"的目录不走这里——它们不可能有占用者。
+func renameTreeForInstall(oldPath, newPath string) error {
+	if err := renameWithRetry(oldPath, newPath); err == nil {
+		return nil
+	}
+	if _, statErr := os.Stat(oldPath); statErr != nil {
+		// 旧目录已不存在：解锁无对象，重试也不会成，直接透传错误
+		return statErr
+	}
+	blocked := releaseSubtreeLocks(oldPath)
+	if err := renameWithRetryWindow(oldPath, newPath, installRenameRetryWindow); err == nil {
+		return nil
+	} else if len(blocked) > 0 {
+		return fmt.Errorf("目录被 %s 占用，已尝试结束仍未释放；请退出相关程序（通常是 WorkBuddy 或它启动的进程）后重试", strings.Join(blocked, "、"))
+	}
+	return errors.New("目录持续被占用无法改名；请重启 WorkBuddy 或稍后重试")
 }
 
 type helperUpdate struct {
