@@ -7245,6 +7245,8 @@ async function route(request, env, ctx) {
   if (method === "POST" && match) return createShare(match[1], request, env);
   match = path.match(/^\/api\/shares\/([a-f0-9-]+)\/toggle$/);
   if (method === "POST" && match) return toggleShare(match[1], request, env);
+  match = path.match(/^\/api\/versions\/([a-f0-9-]+)\/download$/);
+  if (method === "GET" && match) return versionDownload(match[1], env);
   if (method === "POST" && path === "/api/admin/gc") return gcEndpoint(request, env);
   return page("未找到", `<section class="card"><h1>404</h1><p>页面不存在。</p></section>`, 404);
 }
@@ -7886,9 +7888,9 @@ async function expertPage(id, env) {
   if (!expert) return page("未找到", `<section class="card"><h1>专家不存在</h1></section>`, 404, adminNav());
   const { results: versions } = await env.DB.prepare("SELECT * FROM expert_versions WHERE expert_id=? ORDER BY created_at DESC").bind(id).all();
   const { results: shares } = await env.DB.prepare(`SELECT s.*,v.version FROM shares s JOIN expert_versions v ON v.id=s.expert_version_id WHERE v.expert_id=? ORDER BY s.created_at DESC`).bind(id).all();
-  const versionRows = versions.map((v) => `<tr><td>${escapeHtml(v.version)}</td><td>${formatBytes(v.package_size)}</td><td>${escapeHtml(v.created_at)}</td><td><form method="post" action="/api/versions/${v.id}/shares"><button>生成链接</button></form></td></tr>`).join("");
+  const versionRows = versions.map((v) => `<tr><td>${escapeHtml(v.version)}</td><td>${formatBytes(v.package_size)}</td><td class="hide-mobile">${escapeHtml(v.created_at)}</td><td><a class="btn" href="/api/versions/${v.id}/download" download>下载</a></td><td><form method="post" action="/api/versions/${v.id}/shares"><button>生成链接</button></form></td></tr>`).join("");
   const shareRows = shares.map((s) => `<tr><td>${escapeHtml(s.version)}</td><td><a href="/s/${s.token}" target="_blank">/s/${escapeHtml(s.token.slice(0, 10))}\…</a></td><td>${s.enabled ? "有效" : "停用"}</td><td>${s.install_clicks}</td><td><form method="post" action="/api/shares/${s.id}/toggle"><button class="${s.enabled ? "danger" : ""}">${s.enabled ? "停用" : "启用"}</button></form></td></tr>`).join("") || `<tr><td colspan="5" class="muted">暂无链接</td></tr>`;
-  return page(expert.name, `<p><a href="/dashboard">← 返回</a></p><section class="card"><div class="row between"><div><h1>${escapeHtml(expert.name)}</h1><p>${escapeHtml(expert.description)}</p></div><span class="tag">${expert.type === "team" ? "专家团" : "专家"}</span></div></section><section class="card"><h2>版本</h2><table><thead><tr><th>版本</th><th>大小</th><th class="hide-mobile">上传时间</th><th></th></tr></thead><tbody>${versionRows}</tbody></table><details><summary class="more">新版本</summary><form method="post" action="/api/experts/${id}/versions" enctype="multipart/form-data"><label>专家包</label><input name="package" type="file" accept=".zip,application/zip" required><label>版本说明</label><textarea name="releaseNotes" maxlength="1000"></textarea><p><button class="btn btn-primary">上传</button></p></form></details></section><section class="card"><h2>分享链接</h2><table><thead><tr><th>版本</th><th>链接</th><th>状态</th><th>安装</th><th></th></tr></thead><tbody>${shareRows}</tbody></table></section>`, 200, adminNav());
+  return page(expert.name, `<p><a href="/dashboard">← 返回</a></p><section class="card"><div class="row between"><div><h1>${escapeHtml(expert.name)}</h1><p>${escapeHtml(expert.description)}</p></div><span class="tag">${expert.type === "team" ? "专家团" : "专家"}</span></div></section><section class="card"><h2>版本</h2><table><thead><tr><th>版本</th><th>大小</th><th class="hide-mobile">上传时间</th><th>下载</th><th></th></tr></thead><tbody>${versionRows}</tbody></table><details><summary class="more">新版本</summary><form method="post" action="/api/experts/${id}/versions" enctype="multipart/form-data"><label>专家包</label><input name="package" type="file" accept=".zip,application/zip" required><label>版本说明</label><textarea name="releaseNotes" maxlength="1000"></textarea><p><button class="btn btn-primary">上传</button></p></form></details></section><section class="card"><h2>分享链接</h2><table><thead><tr><th>版本</th><th>链接</th><th>状态</th><th>安装</th><th></th></tr></thead><tbody>${shareRows}</tbody></table></section>`, 200, adminNav());
 }
 __name(expertPage, "expertPage");
 async function addVersion(expertId, request, env) {
@@ -7923,7 +7925,7 @@ async function sharePage(token, env) {
   if (!item) return page("链接不可用", `<section class="card"><h1>链接用不了</h1><p>链接不存在、已停用或已过期。</p></section>`, 404);
   const manifest = JSON.parse(item.manifest);
   const displayName = manifest.displayName?.zh || manifest.displayName?.en || item.name;
-  return page(displayName, `<section class="card share-card"><span class="tag">${item.type === "team" ? "专家团" : "专家"}</span><h1>${escapeHtml(displayName)}</h1><p class="summary">${escapeHtml(item.description)}</p><p class="meta">版本 ${escapeHtml(item.version)} · 校验码 <span class="code">${escapeHtml(item.package_sha256.slice(0, 16))}…</span></p><p class="muted">内容来自他人分享，装前请确认来源。${manifest.dependencies ? "含 MCP 依赖，安装时由 Helper 自动配置。" : ""}</p><div class="row" style="margin-top:26px"><button class="btn btn-primary" id="install" data-target="">安装到 WorkBuddy</button><a class="btn" href="/helper">第一次用？先装 Helper</a></div><p id="hint" class="muted"></p></section><script>for(const b of document.querySelectorAll('[data-target]'))b.onclick=async()=>{document.getElementById('hint').textContent='正在打开 Helper…';fetch('/api/shares/${encodeURIComponent(token)}/install-click',{method:'POST',keepalive:true});const t=b.getAttribute('data-target');location.href='expertdock://install?token=${encodeURIComponent(token)}'+(t?'&target='+t+'&origin='+encodeURIComponent(location.origin):'');setTimeout(()=>document.getElementById('hint').textContent='没反应？装好 Helper 再试一次。',1800)}<\/script>`);
+  return page(displayName, `<section class="card share-card"><span class="tag">${item.type === "team" ? "专家团" : "专家"}</span><h1>${escapeHtml(displayName)}</h1><p class="summary">${escapeHtml(item.description)}</p><p class="meta">版本 ${escapeHtml(item.version)} · 校验码 <span class="code">${escapeHtml(item.package_sha256.slice(0, 16))}…</span></p><p class="muted">内容来自他人分享，装前请确认来源。${manifest.dependencies ? "含 MCP 依赖，安装时由 Helper 自动配置。" : ""}</p><div class="row" style="margin-top:26px"><button class="btn btn-primary" id="install" data-target="">安装到 WorkBuddy</button><a class="btn" href="/api/shares/${encodeURIComponent(token)}/download" download>下载专家压缩包</a><a class="btn" href="/helper">第一次用？先装 Helper</a></div><p id="hint" class="muted"></p></section><script>for(const b of document.querySelectorAll('[data-target]'))b.onclick=async()=>{document.getElementById('hint').textContent='正在打开 Helper…';fetch('/api/shares/${encodeURIComponent(token)}/install-click',{method:'POST',keepalive:true});const t=b.getAttribute('data-target');location.href='expertdock://install?token=${encodeURIComponent(token)}'+(t?'&target='+t+'&origin='+encodeURIComponent(location.origin):'');setTimeout(()=>document.getElementById('hint').textContent='没反应？装好 Helper 再试一次。',1800)}<\/script>`);
 }
 __name(sharePage, "sharePage");
 async function helperMetadata(token, origin, env) {
@@ -7950,14 +7952,29 @@ async function helperLatest(platform, origin, env, ctx) {
   return json({ version: manifest.version, sha256: item.sha256, size: item.size, downloadUrl: `${origin}/downloads/helper/${platform}` }, 200, { "cache-control": "no-store" });
 }
 __name(helperLatest, "helperLatest");
+// 专家包下载响应（分享页直下 / Helper 拉包 / 管理后台按版本下载共用）：
+// attachment 强制浏览器落盘而非预览，文件名经 safeZipName 消毒防响应头注入
+function packageDownloadResponse(item, object) {
+  return new Response(object.body, { headers: { "content-type": "application/zip", "content-length": String(item.package_size), "content-disposition": `attachment; filename="${safeZipName(item.name, item.version)}"`, "x-expertdock-sha256": item.package_sha256, "cache-control": "private, no-store", "x-content-type-options": "nosniff" } });
+}
+__name(packageDownloadResponse, "packageDownloadResponse");
 async function downloadPackage(token, env) {
   const item = await getShare(token, env);
   if (!item) return json({ error: "分享链接不存在、已停用或已过期" }, 404);
   const object = await env.PACKAGES.get(item.package_key);
   if (!object) return json({ error: "专家包不存在" }, 404);
-  return new Response(object.body, { headers: { "content-type": "application/zip", "content-length": String(item.package_size), "content-disposition": `attachment; filename="${item.name}-${item.version}.zip"`, "x-expertdock-sha256": item.package_sha256, "cache-control": "private, no-store", "x-content-type-options": "nosniff" } });
+  return packageDownloadResponse(item, object);
 }
 __name(downloadPackage, "downloadPackage");
+// 管理后台按版本直下：登录态由路由门禁（isAuthenticated）保证，不依赖分享链接存在
+async function versionDownload(id, env) {
+  const item = await env.DB.prepare("SELECT e.name,v.version,v.package_key,v.package_sha256,v.package_size FROM expert_versions v JOIN experts e ON e.id=v.expert_id WHERE v.id=?").bind(id).first();
+  if (!item) return page("未找到", `<section class="card"><h1>版本不存在</h1><p>可能已被保留策略清理。</p><p><a href="/dashboard">返回专家管理</a></p></section>`, 404, adminNav());
+  const object = await env.PACKAGES.get(item.package_key);
+  if (!object) return page("未找到", `<section class="card"><h1>包文件缺失</h1><p>存储里找不到这个版本的压缩包。</p><p><a href="/dashboard">返回专家管理</a></p></section>`, 404, adminNav());
+  return packageDownloadResponse(item, object);
+}
+__name(versionDownload, "versionDownload");
 async function countInstall(token, request, env) {
   checkOrigin(request);
   await env.DB.prepare("UPDATE shares SET install_clicks=install_clicks+1 WHERE token=? AND enabled=1 AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)").bind(token).run();
@@ -8018,6 +8035,13 @@ function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>'"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[c]);
 }
 __name(escapeHtml, "escapeHtml");
+// Content-Disposition 的 filename 是直拼进响应头的，而专家名/版本来自上传内容不可信：
+// 引号能逃出引号对、CR/LF 能注入新响应头。这里按白名单消毒（slug/semver 形态原样通过）
+function safeZipName(name, version) {
+  const stem = `${name || "expert"}-${version || "latest"}`.replace(/[^\w.-]/g, "_").slice(0, 120);
+  return `${stem}.zip`;
+}
+__name(safeZipName, "safeZipName");
 function formatBytes(bytes) {
   return bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
