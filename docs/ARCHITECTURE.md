@@ -47,7 +47,7 @@ ZIP 永远是唯一制品；目标智能体适配发生在安装端（helper-ui.
 - `GET /helper`、`GET /downloads/helper/<macos|windows>`（更新 ZIP）、`GET /downloads/helper/windows/setup`（Windows 图形安装器）
 - `GET /api/helper/install/<token>` Helper 安装元数据 JSON（downloadUrl、sha256、size）
 - `GET /api/helper/latest/<platform>` Helper 升级检查（R2 helpers/latest.json）
-- `GET /api/shares/<token>/download` 下载专家 ZIP（R2 stream）
+- `GET /api/shares/<token>/download` 下载专家 ZIP（R2 stream，`Content-Disposition: attachment`，文件名 `专家名-版本.zip` 经 safeZipName 消毒；分享页「下载专家压缩包」按钮与 Helper 拉包共用）
 - `POST /api/shares/<token>/install-click` 安装计数
 
 需登录（否则 302 /login）：
@@ -55,6 +55,7 @@ ZIP 永远是唯一制品；目标智能体适配发生在安装端（helper-ui.
 - `POST /api/experts` 上传新专家（formData：package ZIP + description + releaseNotes）
 - `POST /api/experts/<uuid>/versions` 追加版本（校验 plugin.json.name 一致）
 - `POST /api/versions/<uuid>/shares` 生成分享 token（24 字节 base64url）
+- `GET /api/versions/<uuid>/download` 管理后台按版本直下专家 ZIP（专家详情页版本表「下载」按钮；不依赖分享链接，响应头与分享下载共用 packageDownloadResponse）
 - `POST /api/shares/<uuid>/toggle` 启停分享
 
 ## 上传校验（src/zip.js inspectExpertZip）
