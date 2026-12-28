@@ -85,6 +85,7 @@ powershell build/build-release.ps1 -Version X.Y.Z -MacosZipPath <CI mac zip> -Pu
 - **迁移清扫**：takeOverLegacyInstall 只在 runGUI 入口调用，绝不放 main() 顶部（--version 等工具调用会误删发布 staging 的 shim——真踩过）
 - **测试脚本**：dot-source helper-ui.ps1 会挂起常驻托盘；AST 抽函数（Parser::ParseFile）跑
 - **凭据**：内网 nexus 只读凭据以 AES-256-GCM 加密存储于 env.go/sync.go（密钥两半分置）；轮换用 `go run ./cmd/gencred -value 'base64(user:pass)'` 生成粘贴（-value 收 _auth 可直用的 base64 形态，勿传明文）；发布前 curl 实测；go test 严禁 `| tail` 掩码退出码（0.9.2 假绿事故）
+- **目录占用解锁（GMSCP-8075）**：Windows 下旧专家被运行中的 MCP server 占用（cwd/打开的文件句柄）时 rename 直接 Access is denied，1.5s 重试救不了常驻进程。解法在 `helper/lock_windows.go`：先 PEB 走查（CurDir.DosPath，毫秒级）后全量句柄扫描兜底。句柄扫描四坑已付学费：①SystemExtendedHandleInformation 头部是两个 ULONG_PTR（16 字节），按 class16 的 4 字节头解析 PID 全错位；②进程 cwd/CreateFile 打开的目录在对象管理器里都是 File 类型（索引相同），只需一个索引，且参考句柄必须在句柄表快照**之前**创建；③命名管道/过滤设备句柄会让名称查询永久阻塞，必须限时 goroutine（超时的句柄随 goroutine 滞留，绝不二次关闭）；④占用者多为新派生进程（表尾），倒序扫描+命中即收工，正序会把毒句柄预算烧光。系统目录下的进程只报告不杀（杀软/系统组件），同 exe 实例绝不自杀
 
 ## 语言与风格
 
